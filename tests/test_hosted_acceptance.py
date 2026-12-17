@@ -23,11 +23,11 @@ class HostedAcceptanceTests(unittest.TestCase):
         self.root = self.fixture.root
         self.tool = self.root / "tool4d"
         self.tool.write_bytes(b"synthetic tool identity")
-        for target in accept_hosted.TARGETS:
+        for target in accept_hosted.CLI_ASSET_TARGETS:
             executable = self.root / "build" / target / (
-                "example-cli.exe" if target == "windows-x64" else "example-cli")
+                "example-cli.exe" if target.startswith("windows") else "example-cli")
             executable.parent.mkdir()
-            executable.write_bytes(test_delivery.synthetic_pe() if target == "windows-x64" else b"native slice")
+            executable.write_bytes(test_delivery.synthetic_pe() if target.startswith("windows") else b"native slice")
             record(self.root, target, executable, True, "synthetic test compiler")
         self.host_calls = []
 

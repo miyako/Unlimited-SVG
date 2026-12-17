@@ -19,8 +19,18 @@ CONTRACT = json.loads((ROOT / "tests/host/contract.json").read_text(encoding="ut
 def valid_status(compiled=False):
     status = {"success": True, "finished": True, "compiled": compiled,
               "cases": [{"ok": True, **copy.deepcopy(case)} for case in CONTRACT["feature"]["cases"]],
-              "fileArgument": {"ok": True, "stdout": "file round trip", "stderr": "", "exitCode": 0},
-              "folderArgument": {"ok": True, "stdout": "folder round trip", "stderr": "", "exitCode": 0}}
+              "truncated": {"ok": False, "error": {"code": "no_svg"}},
+              "noSvg": {"ok": False, "error": {"code": "no_svg"}},
+              "badBanner": {"ok": False, "error": {"code": "invalid_protocol"}},
+              "missingModel": {"ok": False, "error": {"code": "invalid_argument"}},
+              "wrongExtension": {"ok": False, "error": {"code": "invalid_argument"}},
+              "badOption": {"ok": False, "error": {"code": "invalid_argument"}},
+              "badOptionsType": {"ok": False, "error": {"code": "invalid_argument"}},
+              "version": {"ok": True, "stdout": "version banner echo",
+                          "stderr": "version: 1.2.0-dev (build 1, commit 7b923e6)\nbuilt with Test 1.0\n",
+                          "exitCode": 0,
+                          "value": {"version": "1.2.0-dev",
+                                    "raw": "version: 1.2.0-dev (build 1, commit 7b923e6)\nbuilt with Test 1.0\n"}}}
     def apply_assertions(value, assertions):
         for assertion in assertions:
             tokens = assertion["path"].split("/")[1:]
@@ -42,6 +52,12 @@ def valid_status(compiled=False):
 
     for section in ("feature", "execution"):
         status = apply_assertions(status, CONTRACT[section]["assertions"])
+    for path in CONTRACT["execution"]["successPaths"]:
+        key = path.lstrip("/")
+        status.setdefault(key, {})
+        for field, value in (("ok", True), ("stdout", "usage text"),
+                             ("stderr", ""), ("exitCode", 0)):
+            status[key].setdefault(field, value)
     assertions = {entry["path"]: entry for entry in CONTRACT["execution"]["assertions"]}
     rejected = assertions["/rejectedArguments"]["each"][0]["equals"]
     status["rejectedArguments"] = [{"type": i, "result": copy.deepcopy(rejected)} for i in range(9)]
@@ -163,20 +179,9 @@ class ContractTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner.validate_status(status, CONTRACT, False)
 
-    def test_malformed_boolean_protocol_results_require_error_and_retained_status(self):
-        for index in range(2):
-            for key in ("ok", "stdout", "stderr", "exitCode", "error"):
-                status = valid_status()
-                del status["protocolTypes"][index][key]
-                with self.subTest(index=index, key=key), self.assertRaises(ValueError):
-                    runner.validate_status(status, CONTRACT, False)
-            status = valid_status()
-            status["protocolTypes"][index]["value"] = {"protocol": True}
-            with self.assertRaises(ValueError):
-                runner.validate_status(status, CONTRACT, False)
-
-    def test_malformed_null_and_scalar_payloads_cannot_be_success_shaped(self):
-        for path in ("/protocolNull", *(f"/protocolScalars/{index}" for index in range(5))):
+    def test_failure_probes_cannot_be_success_shaped(self):
+        for path in ("/truncated", "/noSvg", "/badBanner", "/missingModel",
+                     "/wrongExtension", "/badOption", "/badOptionsType"):
             status = valid_status()
             runner._pointer(status, path)["ok"] = True
             with self.subTest(path=path), self.assertRaises(ValueError):
@@ -186,7 +191,7 @@ class ContractTests(unittest.TestCase):
         status = valid_status()
         status["fileArgument"]["stderr"] = "diagnostic, not a failure"
         runner.validate_status(status, CONTRACT, False)
-        status["folderArgument"]["error"] = {"code": "hidden_failure"}
+        status["renamedExecutable"]["error"] = {"code": "hidden_failure"}
         with self.assertRaises(ValueError):
             runner.validate_status(status, CONTRACT, False)
 

@@ -9,10 +9,95 @@ import subprocess
 import zipfile
 
 from build_provenance import commit, sha256, source_digest
-from ci_config import ROOT, TARGETS, load_config
+from ci_config import ROOT, TARGETS, _universal_architectures, load_config
 from release_ref import create_tag as create_release_tag, verify as verify_tag
 from sign_release import release_policies, submission_uuid
 from test_4d import _read_json, validate_status
+
+
+CLI_ASSET_SUFFIXES = ("macos-universal", "windows-x64", "windows-arm")
+
+
+def _read_single_entry(archive, entry):
+    """Return (sha256, mode) of the single executable entry in a CLI release zip."""
+    with zipfile.ZipFile(archive) as packed:
+        infos = packed.infolist()
+        if len(infos) != 1 or infos[0].filename != entry or infos[0].is_dir():
+            raise ValueError("CLI release archive must contain exactly " + entry)
+        mode = stat.S_IMODE(infos[0].external_attr >> 16)
+        digest = hashlib.sha256()
+        with packed.open(infos[0]) as executable:
+            for block in iter(lambda: executable.read(1024 * 1024), b""):
+                digest.update(block)
+        return digest.hexdigest(), mode
+
+
+def verify_cli_assets(root, config, revision, source, windows_manifest, arm_manifest,
+                      component_asset):
+    """Verify the standalone CLI release assets against their digest-bound evidence."""
+    evidence_path = root / "dist" / (config["repository"] + ".cli-assets.json")
+    if (not evidence_path.is_file() or evidence_path.is_symlink()
+            or any(path.is_symlink() for path in evidence_path.parents)):
+        raise ValueError("regular adjacent CLI release evidence is required")
+    evidence = _read_json(evidence_path)
+    if (not isinstance(evidence, dict) or evidence.get("schema") != 1
+            or evidence.get("repository") != config["repository"]
+            or evidence.get("cli") != config["cli"]
+            or evidence.get("source_sha256") != source
+            or evidence.get("commit") != revision):
+        raise ValueError("CLI release evidence must bind the exact release source")
+    if (not isinstance(evidence.get("component"), dict)
+            or evidence["component"] != component_asset):
+        raise ValueError("CLI release evidence does not bind the accepted component ZIP")
+    assets = evidence.get("assets")
+    if (not isinstance(assets, list) or len(assets) != len(CLI_ASSET_SUFFIXES)
+            or not all(isinstance(asset, dict) for asset in assets)
+            or [asset.get("name") for asset in assets]
+            != [config["cli"] + "-" + suffix + ".zip" for suffix in CLI_ASSET_SUFFIXES]):
+        raise ValueError("CLI release evidence does not list the exact standalone assets")
+    paths = []
+    for asset, suffix in zip(assets, CLI_ASSET_SUFFIXES):
+        binary = asset.get("binary")
+        path = root / "dist" / asset["name"]
+        if (not isinstance(binary, dict) or type(asset.get("bytes")) is not int
+                or asset["bytes"] <= 0 or not isinstance(asset.get("sha256"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", asset["sha256"])
+                or not path.is_file() or any(item.is_symlink() for item in (path, *path.parents))
+                or path.stat().st_size != asset["bytes"] or sha256(path) != asset["sha256"]):
+            raise ValueError("standalone CLI asset does not match accepted bytes: " + asset["name"])
+        entry = config["cli"] + (".exe" if suffix.startswith("windows") else "")
+        if asset.get("entry") != entry:
+            raise ValueError("CLI release asset entry name mismatch: " + asset["name"])
+        payload_hash, mode = _read_single_entry(path, entry)
+        if mode != 0o755 or payload_hash != binary.get("sha256"):
+            raise ValueError("standalone CLI payload does not match its evidence: " + asset["name"])
+        if suffix == "macos-universal":
+            if binary.get("kind") != "universal" or binary.get("architectures") != ["x86_64", "arm64"]:
+                raise ValueError("universal CLI evidence must declare both macOS architectures")
+            with zipfile.ZipFile(path) as packed:
+                payload = packed.read(entry)
+            if _universal_architectures(payload) != ["x86_64", "arm64"]:
+                raise ValueError("standalone macOS CLI is not a universal binary")
+            # Byte-identity with the shipped component CLI is the strongest
+            # binding: the standalone asset is what the component itself runs.
+            with zipfile.ZipFile(root / "dist" / (config["repository"] + ".zip")) as packed:
+                shipped = packed.read(config["repository"]
+                                      + ".4dbase/Resources/bin/macOS/" + config["cli"])
+            if payload != shipped:
+                raise ValueError("universal CLI asset differs from the component's bundled CLI")
+        else:
+            manifest = windows_manifest if suffix == "windows-x64" else arm_manifest
+            if (not isinstance(manifest, dict)
+                    or binary.get("manifest_sha256") != manifest.get("binary_sha256")
+                    or binary.get("target") != ("windows-x64" if suffix == "windows-x64" else "windows-arm64")):
+                raise ValueError("standalone Windows CLI is not bound to accepted native evidence: " + suffix)
+            signed = manifest.get("windows_signing") is not None
+            if suffix == "windows-arm" and signed:
+                raise ValueError("central Windows signing covers only the bundled Windows x64 executable")
+            if binary.get("signed") is not signed:
+                raise ValueError("standalone Windows CLI signing state is inconsistent: " + suffix)
+        paths.append(path)
+    return paths, evidence_path
 
 
 def verify_windows_executable(archive, config, manifest):
@@ -210,6 +295,11 @@ def verify_assets(root, repository, tag, revision, apple_signing=False):
             raise ValueError("native build evidence does not match the release source: " + target)
         if target == "windows-x64":
             windows_manifest = manifest
+    arm_manifest = passed("cli_test_windows-arm64")
+    if (not isinstance(arm_manifest, dict) or arm_manifest.get("target") != "windows-arm64"
+            or arm_manifest.get("execution") != "passed" or arm_manifest.get("commit") != revision
+            or arm_manifest.get("source_sha256") != source):
+        raise ValueError("native build evidence does not match the release source: windows-arm64")
     name = config["repository"]
     expected = ["dist/" + name + ".zip"]
     if apple_signing:
@@ -246,6 +336,8 @@ def verify_assets(root, repository, tag, revision, apple_signing=False):
     elif (not isinstance(windows_step, dict) or windows_step.get("status") != "not_run"
           or "windows_signing" in windows_manifest):
         raise ValueError("unsigned Windows policy cannot conceal signing evidence")
+    cli_paths, cli_evidence = verify_cli_assets(
+        root, config, revision, source, windows_manifest, arm_manifest, assets[0])
     if apple_signing:
         unsigned = report.get("unsigned_artifact")
         if (not isinstance(unsigned, dict) or unsigned.get("path") != expected[0]
@@ -257,9 +349,9 @@ def verify_assets(root, repository, tag, revision, apple_signing=False):
         if passed("signing_proof") != proof:
             raise ValueError("accepted signing proof differs from the downloaded proof")
     if {path.name for path in evidence.parent.iterdir()} != {
-            path.name for path in (*paths, evidence)}:
+            path.name for path in (*paths, *cli_paths, cli_evidence, evidence)}:
         raise ValueError("release artifact directory contains unvalidated assets")
-    return [*paths, evidence]
+    return [*paths, *cli_paths, cli_evidence, evidence]
 
 
 def publish(root, repository, tag, revision, apple_signing=False, *, create_tag=False):

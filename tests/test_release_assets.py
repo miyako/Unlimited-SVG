@@ -3,6 +3,7 @@ import copy
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -11,6 +12,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import build_provenance
+import ci_config
 import release_assets
 import test_delivery
 import test_host_runner
@@ -52,6 +55,25 @@ class ReleaseAssetsTests(unittest.TestCase):
         self.report["steps"]["cli_test_windows-x64"]["details"]["binary_sha256"] = (
             release_assets.sha256(self.fixture.windows))
         self.report["artifact"] = self.report["assets"][0]
+        # Standalone CLI release assets bound to the same revision: Windows x64
+        # mirrors the component's bundled executable; windows-arm64 exists only
+        # as a standalone asset and is recorded like a natively tested build.
+        arm = self.root / "build" / "windows-arm64" / "example-cli.exe"
+        arm.parent.mkdir(parents=True)
+        arm.write_bytes(b"MZ" + test_delivery.synthetic_pe()[2:] + b"arm64 slice")
+        x64 = self.root / "build" / "windows-x64" / "example-cli.exe"
+        x64.parent.mkdir(parents=True)
+        x64.write_bytes(self.fixture.windows.read_bytes())
+        with patch("build_provenance.commit", return_value=self.revision), patch.dict(
+                os.environ, {"GITHUB_REPOSITORY": "owner/example-component"}):
+            build_provenance.record(self.root, "windows-arm64", arm, True, "synthetic test compiler")
+            build_provenance.record(self.root, "windows-x64", x64, True, "synthetic test compiler")
+            ci_config.cli_release_assets(self.root)
+        self.report["steps"]["cli_test_windows-arm64"] = {
+            "status": "passed", "details": {
+                "target": "windows-arm64", "execution": "passed", "commit": self.revision,
+                "source_sha256": release_assets.source_digest(self.root),
+                "binary_sha256": release_assets.sha256(arm)}}
         self.save()
 
     def save(self):
@@ -66,7 +88,10 @@ class ReleaseAssetsTests(unittest.TestCase):
         with patch.dict("os.environ", {}, clear=True):
             assets = self.verify()
         self.assertEqual([path.name for path in assets],
-                         ["example-component.zip", "example-component.acceptance.json"])
+                         ["example-component.zip",
+                          "example-cli-macos-universal.zip", "example-cli-windows-x64.zip",
+                          "example-cli-windows-arm.zip", "example-component.cli-assets.json",
+                          "example-component.acceptance.json"])
 
     def test_false_finished_wrong_commit_and_source_shaped_host_are_rejected(self):
         original = copy.deepcopy(self.report)
@@ -254,6 +279,18 @@ class ReleaseAssetsTests(unittest.TestCase):
             },
         }
         manifest["windows_signing"] = signing
+        # The standalone windows-x64 CLI asset must mirror the signed binary,
+        # exactly as the release pipeline's finalize-then-create ordering does.
+        x64 = self.root / "build" / "windows-x64" / "example-cli.exe"
+        x64.write_bytes(signed_binary)
+        with patch("build_provenance.commit", return_value=self.revision), patch.dict(
+                os.environ, {"GITHUB_REPOSITORY": "owner/example-component"}):
+            build_provenance.record(self.root, "windows-x64", x64, True, "synthetic test compiler")
+            manifest_path = x64.with_name("build-manifest.json")
+            on_disk = json.loads(manifest_path.read_text())
+            on_disk["windows_signing"] = signing
+            manifest_path.write_text(json.dumps(on_disk))
+            ci_config.cli_release_assets(self.root)
         self.report["windows_signing_required"] = True
         self.report["steps"]["windows_signing"] = {"status": "passed", "details": signing}
         (self.root / "release-policy.json").write_text(json.dumps({
@@ -265,7 +302,7 @@ class ReleaseAssetsTests(unittest.TestCase):
         self.report["artifact"] = self.report["assets"][0]
         self.save()
         with patch.dict("os.environ", {}, clear=True):
-            self.assertEqual(len(self.verify()), 2)
+            self.assertEqual(len(self.verify()), 6)
         signing["signed_artifact_metadata"]["digest"] = "0" * 64
         self.save()
         with self.assertRaisesRegex(ValueError, "artifact metadata"):
@@ -306,7 +343,7 @@ class ReleaseAssetsTests(unittest.TestCase):
 
     def test_signed_publication_requires_proof_and_separate_final_host(self):
         signing, proof = self.signed_assets()
-        self.assertEqual(len(self.verify(signed=True)), 4)
+        self.assertEqual(len(self.verify(signed=True)), 8)
         original = copy.deepcopy(proof)
         for section, field, value in (
                 ("notarization", "status", "Rejected"), ("notarization", "submissionUUID", "bad"),

@@ -1,8 +1,8 @@
 {
-  "name": "4d-component-template",
+  "name": "Unlimited-SVG",
   "version": "0.1.0",
   "private": true,
-  "description": "Deterministic UTF-8 greeting example",
+  "description": "Convert an input image to an SVG document using the bundled llama-mtmd-cli and the baidu/Unlimited-SVG DeepSeek-OCR model",
   "license": "MIT",
   "tool": {
     "platform": "macos",

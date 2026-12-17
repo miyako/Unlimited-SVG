@@ -21,6 +21,12 @@ from initialize import validate as validate_initialization
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = ("macos-x64", "macos-arm64", "windows-x64")
+# windows-arm64 is a native standalone-CLI target only: it is built, natively
+# tested and released as its own asset, but never assembled into component
+# Resources (the component profile stays Windows-x64 on Windows).
+CLI_TARGETS = TARGETS + ("windows-arm64",)
+RUNNERS = {"macos-x64": "macos-15-intel", "macos-arm64": "macos-26",
+           "windows-x64": "windows-2022", "windows-arm64": "windows-11-arm"}
 TOOL4D_DOWNLOAD_HOSTS = {"resources-download.4d.com", "builds2.4d.com"}
 SEMVER = r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
 
@@ -83,10 +89,9 @@ def load_config(root=ROOT, *, initialized=False, repository=None, tag=None):
 def matrix(config):
     if not config["initialized"]:
         return {"include": []}
-    runners = ("macos-15-intel", "macos-26", "windows-2022")
     return {"include": [
-        {"target": target, "runner": runner, "language": config["language"]}
-        for target, runner in zip(TARGETS, runners)
+        {"target": target, "runner": RUNNERS[target], "language": config["language"]}
+        for target in CLI_TARGETS
     ]}
 
 
@@ -117,6 +122,124 @@ def assemble(root=ROOT):
     windows.chmod(0o755)
     from generate_icons import generate as copy_icons
     copy_icons(root)  # logo.png/logo.svg from assets/ into the same Resources folder
+    return destination
+
+
+FAT_MAGIC = b"\xca\xfe\xba\xbe"
+FAT_MAGIC_64 = b"\xca\xfe\xbe\xbe"
+CPU_X86_64 = 0x01000007
+CPU_ARM64 = 0x0100000C
+
+
+def _universal_architectures(macho):
+    """Parse a Mach-O fat header without lipo (publish hosts lack macOS tools)."""
+    if len(macho) < 8 or macho[:4] not in (FAT_MAGIC, FAT_MAGIC_64):
+        raise ValueError("standalone macOS CLI is not a universal Mach-O fat binary")
+    entry = 20 if macho[:4] == FAT_MAGIC else 32
+    count = int.from_bytes(macho[4:8], "big")
+    if not 2 <= count <= 8 or len(macho) < 8 + entry * count:
+        raise ValueError("implausible universal Mach-O architecture table")
+    cpus = [int.from_bytes(macho[8 + entry * i:12 + entry * i], "big") for i in range(count)]
+    if sorted(cpus) != sorted({CPU_X86_64, CPU_ARM64}):
+        raise ValueError("universal macOS CLI must contain exactly x86_64 and arm64")
+    return ["x86_64", "arm64"]
+
+
+def _pack_entry(archive, name, source, mode=0o755):
+    """Deterministic single-entry ZIP with an explicit executable mode."""
+    info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+    info.external_attr = (stat.S_IFREG | mode) << 16
+    info.compress_type = zipfile.ZIP_DEFLATED
+    with zipfile.ZipFile(archive, "w") as packed:
+        with zipfile.ZipFile(archive, "a") as _:
+            pass
+        packed.writestr(info, source)
+
+
+def _zip_binary(root, config, suffix, executable, manifest, target, signed=False):
+    from build_provenance import sha256, verify
+    entry = config["cli"] + (".exe" if target.startswith("windows") else "")
+    name = config["cli"] + "-" + suffix + ".zip"
+    archive = root / "dist" / name
+    archive.parent.mkdir(exist_ok=True)
+    if archive.is_symlink():
+        raise ValueError("CLI release asset destination must not be a symlink")
+    _pack_entry(archive, entry, executable.read_bytes())
+    with zipfile.ZipFile(archive) as packed:
+        infos = packed.infolist()
+        if len(infos) != 1 or infos[0].filename != entry or not infos[0].external_attr >> 16 & 0o755:
+            raise ValueError("CLI release archive must contain exactly the executable with mode 755")
+        payload = packed.read(entry)
+    binary = {"sha256": hashlib.sha256(payload).hexdigest()}
+    if target == "macos-universal":
+        binary.update(kind="universal", architectures=_universal_architectures(payload))
+    else:
+        binary.update(target=target, manifest_sha256=manifest["binary_sha256"],
+                      signed=signed)
+        if binary["sha256"] != manifest["binary_sha256"]:
+            raise ValueError("zipped CLI binary does not match its verified build manifest: " + target)
+    return {"name": name, "path": "dist/" + name, "sha256": sha256(archive),
+            "bytes": archive.stat().st_size, "entry": entry, "binary": binary}
+
+
+def cli_release_assets(root=ROOT):
+    """Create the three standalone CLI release assets with digest-bound evidence.
+
+    The macOS universal asset is extracted from the final accepted component
+    ZIP, so it is byte-identical to the CLI that ships inside the component
+    (including any Apple signature). Each Windows asset is the exact verified
+    build/<target> executable (centrally signed when policy required it).
+    """
+    from build_provenance import commit, sha256, source_digest, verify
+    root = Path(root).resolve()
+    config = load_config(root, initialized=True, repository=os.environ.get("GITHUB_REPOSITORY"))
+    dist = root / "dist"
+    component = dist / (config["repository"] + ".zip")
+    if not component.is_file() or component.is_symlink():
+        raise ValueError("the accepted component ZIP must exist before CLI release assets")
+    evidence = {
+        "schema": 1, "repository": config["repository"], "cli": config["cli"],
+        "source_sha256": source_digest(root), "commit": commit(root),
+        "component": {"path": "dist/" + component.name,
+                      "sha256": sha256(component), "bytes": component.stat().st_size},
+    }
+    assets = []
+    with zipfile.ZipFile(component) as packed:
+        mac_entry = config["repository"] + ".4dbase/Resources/bin/macOS/" + config["cli"]
+        payload = packed.read(mac_entry)
+    universal = root / "dist" / (config["cli"] + "-macos-universal.zip")
+    if universal.is_symlink():
+        raise ValueError("CLI release asset destination must not be a symlink")
+    _pack_entry(universal, config["cli"], payload)
+    with zipfile.ZipFile(universal) as packed:
+        infos = packed.infolist()
+        if len(infos) != 1 or infos[0].filename != config["cli"] or not infos[0].external_attr >> 16 & 0o755:
+            raise ValueError("universal CLI archive must contain exactly the executable with mode 755")
+        extracted = packed.read(config["cli"])
+    if extracted != payload:
+        raise ValueError("universal CLI archive does not round trip the component binary")
+    assets.append({"name": universal.name, "path": "dist/" + universal.name,
+                   "sha256": sha256(universal), "bytes": universal.stat().st_size,
+                   "entry": config["cli"],
+                   "binary": {"kind": "universal",
+                              "architectures": _universal_architectures(payload),
+                              "sha256": hashlib.sha256(payload).hexdigest()}})
+    signed_windows = []
+    for target, suffix in (("windows-x64", "windows-x64"), ("windows-arm64", "windows-arm")):
+        executable = root / "build" / target / (config["cli"] + ".exe")
+        manifest = verify(root, target, executable)
+        if manifest.get("execution") != "passed":
+            raise ValueError("standalone CLI release requires native CLI execution: " + target)
+        signed_windows.append(manifest.get("windows_signing") is not None)
+        assets.append(_zip_binary(root, config, suffix, executable, manifest, target,
+                                  manifest.get("windows_signing") is not None))
+    evidence["assets"] = assets
+    evidence["windows_signed"] = signed_windows
+    destination = dist / (config["repository"] + ".cli-assets.json")
+    if destination.is_symlink():
+        raise ValueError("CLI release evidence destination must not be a symlink")
+    destination.write_text(json.dumps(evidence, indent=2, ensure_ascii=False) + "\n",
+                           encoding="utf-8")
     return destination
 
 
@@ -318,7 +441,7 @@ def extract_zip(archive, tools):
                 path.chmod((member.external_attr >> 16) & 0o777 or 0o644)
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("matrix", "validate", "assemble", "download-tool4d"))
+    parser.add_argument("command", choices=("matrix", "validate", "assemble", "download-tool4d", "cli-release-assets"))
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--release", action="store_true")
     parser.add_argument("--tag", help="prefix-free SemVer release tag; defaults to GITHUB_REF_NAME")
@@ -352,6 +475,10 @@ def main():
             if output := os.environ.get("GITHUB_OUTPUT"):
                 with open(output, "a", encoding="utf-8") as stream:
                     stream.write(f"resources={destination.resolve()}\n")
+        elif args.command == "cli-release-assets":
+            if not args.release:
+                raise ValueError("cli-release-assets requires --release and the release environment")
+            print(cli_release_assets(args.root))
         else:
             print("configuration validated")
     except (ValueError, OSError, KeyError, TypeError, RuntimeError, tarfile.TarError,

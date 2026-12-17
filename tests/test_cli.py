@@ -1,207 +1,144 @@
 import json
 import os
+import platform
 from pathlib import Path
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[1]
-STARTERS = ROOT / "cli-starters"
-ERROR = (
-    b'{"protocol":1,"error":{"code":"invalid_arguments","message":'
-    b'"expected greet --name <non-empty UTF-8 name> or --version"}}\n'
-)
+# The upstream baidu/Unlimited-SVG inference scripts extract the SVG with this
+# same rule; the 4D component must behave identically.
+SVG_PATTERN = re.compile(r"<svg\b.*</svg>", re.DOTALL)
 
 
-def json_line(value):
-    return (json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+def native_target():
+    if os.name == "nt":
+        machine = platform.machine().lower()
+        if machine in ("arm64", "aarch64"):
+            return "windows-arm64"
+        return "windows-x64"
+    machine = platform.machine().lower()
+    if machine in ("arm64", "aarch64"):
+        return "macos-arm64"
+    return "macos-x64"
 
 
-class ContractTests:
+def executable_path(target):
+    name = "llama-mtmd-cli" + (".exe" if target.startswith("windows") else "")
+    return ROOT / "build" / target / name
+
+
+class CliContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         selected = os.environ.get("TEST_CLI_LANGUAGE")
-        if selected not in (None, "none", "go", "rust", "cpp"):
-            raise RuntimeError("TEST_CLI_LANGUAGE must be none, go, rust, or cpp")
         if selected == "none":
             raise unittest.SkipTest("CLI toolchains disabled by TEST_CLI_LANGUAGE=none")
-        if selected is not None and selected != cls.language:
-            raise unittest.SkipTest("TEST_CLI_LANGUAGE selects " + selected)
-
-        config_path = ROOT / "template.json"
-        config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
-        initialized = config.get("initialized", False) or (ROOT / "cli").is_dir()
-        if initialized:
-            configured = config.get("language")
-            if configured not in ("go", "rust", "cpp"):
-                raise RuntimeError("initialized template.json must configure a CLI language")
-            if configured != cls.language:
-                if selected is not None:
-                    raise RuntimeError(
-                        "TEST_CLI_LANGUAGE selects " + selected
-                        + " but template.json configures " + configured
-                    )
-                raise unittest.SkipTest("initialized template selects " + configured)
-            original = ROOT / "cli"
-            executable_name = config["cli"]
-        else:
-            original = STARTERS / cls.language
-            executable_name = "component-cli"
-        if not original.is_dir():
-            raise RuntimeError("missing CLI source directory: " + str(original))
-
-        def unavailable(message):
-            if selected is not None:
-                raise RuntimeError("selected " + cls.language + " toolchain unavailable: " + message)
-            raise unittest.SkipTest("unavailable toolchain: " + message)
-
-        missing = [tool for tool in cls.tools if shutil.which(tool) is None]
-        if missing:
-            unavailable(", ".join(missing))
-        compiler = None
-        if cls.language == "cpp" and os.name != "nt":
-            compiler = next(
-                (shutil.which(tool) for tool in ("c++", "g++", "clang++") if shutil.which(tool)),
-                None,
-            )
-            if compiler is None:
-                unavailable("C++17 compiler")
-        scratch = tempfile.TemporaryDirectory(prefix=".cli-test path ", dir=Path(__file__).parent)
-        cls.addClassCleanup(scratch.cleanup)
-        root = Path(scratch.name)
-        source = root / "source"
-        shutil.copytree(original, source)
-        environment = os.environ.copy()
-        executable_name += ".exe" if os.name == "nt" else ""
-        execution_directory = root / "executables with spaces"
-        execution_directory.mkdir()
-        cls.executable = execution_directory / executable_name
-        if cls.language == "go":
-            environment.pop("GOOS", None)
-            environment.pop("GOARCH", None)
-            environment["CGO_ENABLED"] = "0"
-            environment.update(
-                GOCACHE=str(root / "go-cache"),
-                GOPATH=str(root / "go-path"),
-                GOTOOLCHAIN="local",
-                GOPROXY="off",
-                GOSUMDB="off",
-            )
-            commands = [["go", "build", "-o", str(cls.executable), "."]]
-        elif cls.language == "rust":
-            environment.pop("CARGO_BUILD_TARGET", None)
-            environment["CARGO_TARGET_DIR"] = str(root / "target")
-            built_executable = root / "target" / "release" / executable_name
-            commands = [["cargo", "build", "--release", "--offline", "--locked"]]
-        else:
-            build = root / "build"
-            built_executable = build / executable_name
-            commands = [
-                ["cmake", "-S", str(source), "-B", str(build),
-                 "-DCMAKE_BUILD_TYPE=Release",
-                 *([] if os.name == "nt" else ["-DCMAKE_CXX_COMPILER=" + compiler]),
-                 *(["-A", "x64"] if os.name == "nt" else [])],
-                ["cmake", "--build", str(build), "--config", "Release"],
-            ]
-        for command in commands:
+        config = json.loads((ROOT / "template.json").read_text(encoding="utf-8"))
+        if config.get("language") != "cpp":
+            raise RuntimeError("template.json must configure the cpp language")
+        target = native_target()
+        cls.target = target
+        cls.executable = executable_path(target)
+        if not cls.executable.is_file():
             result = subprocess.run(
-                command, cwd=source, env=environment, capture_output=True, timeout=180
+                [sys.executable, str(ROOT / "scripts" / "build_cli.py"),
+                 "--root", str(ROOT), "--target", target],
+                capture_output=True, text=True, timeout=3600,
             )
             if result.returncode:
                 raise RuntimeError(
-                    "build failed: " + repr(command) + "\n"
-                    + result.stdout.decode("utf-8", errors="replace")
-                    + result.stderr.decode("utf-8", errors="replace")
+                    "CLI build failed:\n" + result.stdout + result.stderr
                 )
-        if cls.language == "cpp" and not built_executable.exists():
-            built_executable = build / "Release" / executable_name
-        if cls.language != "go":
-            shutil.copy2(built_executable, cls.executable)
+        if not cls.executable.is_file():
+            raise RuntimeError("built CLI executable is missing: " + str(cls.executable))
+        cls.contract = json.loads(
+            (ROOT / "tests" / "cli-contract.json").read_text(encoding="utf-8")
+        )
+        if cls.contract.get("schema") != 1 or not cls.contract.get("cases"):
+            raise RuntimeError("tests/cli-contract.json must be schema:1 with cases")
 
-    def assert_result(self, arguments, status, stdout, stderr):
+    def assert_case(self, case):
         result = subprocess.run(
-            [os.fspath(self.executable), *arguments], capture_output=True, timeout=10
+            [os.fspath(self.executable), *case["args"]],
+            capture_output=True, timeout=60,
         )
-        self.assertEqual(result.returncode, status)
-        self.assertEqual(result.stdout, stdout)
-        self.assertEqual(result.stderr, stderr)
+        self.assertEqual(result.returncode, case["exitCode"], msg=case["args"])
+        if "stdoutPattern" not in case:
+            self.assertEqual(result.stdout.decode("utf-8"), case.get("stdout", ""),
+                             msg=case["args"])
+        if "stderrPattern" not in case:
+            self.assertEqual(result.stderr.decode("utf-8"), case.get("stderr", ""),
+                             msg=case["args"])
+        if "stdoutPattern" in case:
+            self.assertRegex(result.stdout.decode("utf-8"), case["stdoutPattern"])
+        if "stderrPattern" in case:
+            self.assertRegex(result.stderr.decode("utf-8"), case["stderrPattern"])
 
-    def test_version(self):
-        self.assert_result(["--version"], 0, b'{"protocol":1,"version":"0.1.0"}\n', b"")
+    def test_contract_cases(self):
+        for case in self.contract["cases"]:
+            with self.subTest(args=case["args"]):
+                self.assert_case(case)
 
-    def test_name(self):
-        self.assertIn(" ", str(self.executable))
-        name = '😀 "quoted" \\backslash; \'$()\''
-        self.assert_result(
-            ["greet", "--name", name], 0,
-            json_line({"protocol": 1, "message": "Hello, " + name + "!"}), b"",
-        )
-
-    def test_names(self):
-        names = [
-            "World", "two words", " ", " leading and trailing ",
-            "世界 café 😀", 'a"b\\c', "line\nbreak", "\t\r\b\f",
-            "".join(chr(value) for value in range(1, 32)),
-            "<>&/\u2028\u2029", "\u007f\u0080\u07ff\u0800\uffff\U0010ffff",
-            "--version", "$(echo not-executed); `echo nope`",
-        ]
-        for name in names:
-            with self.subTest(name=name):
-                self.assert_result(
-                    ["greet", "--name", name], 0,
-                    json_line({"protocol": 1, "message": "Hello, " + name + "!"}), b"",
-                )
-
-    def test_invalid_arguments(self):
-        cases = [
-            [], [""], ["unknown"], ["greet"], ["greet", "--name"],
-            ["greet", "--name", ""], ["greet", "World"],
-            ["greet", "--name=World"], ["greet", "--unknown", "World"],
-            ["greet", "--name", "World", "--name", "Again"],
-            ["greet", "--name", "World", "extra"],
-            ["--name", "World", "greet"], ["greet", "--version"],
-            ["--version", "extra"], ["--version", "--version"],
-            ["greet", "--name", "World", "--version"],
-            ["GREET", "--name", "World"], ["greet", "--Name", "World"],
-        ]
-        for arguments in cases:
-            with self.subTest(arguments=arguments):
-                self.assert_result(arguments, 2, b"", ERROR)
-
-    @unittest.skipUnless(os.name == "posix", "raw byte arguments require POSIX")
-    def test_malformed_utf8(self):
-        malformed = [
-            b"\x80", b"\xff", b"\xc0\xaf", b"\xc1\xbf", b"\xc2",
-            b"\xe2\x82", b"\xe2(\xa1", b"\xe0\x80\x80", b"\xed\xa0\x80",
-            b"\xf0\x80\x80\x80", b"\xf4\x90\x80\x80", b"\xf5\x80\x80\x80",
-            b"\xf8\x88\x80\x80\x80", b"valid\xfe",
-        ]
-        for value in malformed:
-            for arguments in (
-                [b"greet", b"--name", value],
-                [value, b"--name", b"World"],
-                [b"greet", value, b"World"],
-                [b"--version", value],
-            ):
-                with self.subTest(arguments=arguments):
-                    self.assert_result(arguments, 2, b"", ERROR)
+    def test_contract_has_success_and_failure_vectors(self):
+        cases = self.contract["cases"]
+        self.assertTrue(any(c["exitCode"] == 0 and c["args"] != ["--version"] for c in cases))
+        self.assertTrue(any(c["exitCode"] != 0 for c in cases))
 
 
-class GoCLI(ContractTests, unittest.TestCase):
-    language = "go"
-    tools = ("go",)
+class ModelConversionTests(unittest.TestCase):
+    """Real image-to-SVG conversion; requires the ~4 GB GGUF model pair.
 
+    CI does not provide the model, so this is skipped there with an explicit
+    reason; the released CLI assets and the 4D host acceptance exercise the
+    real conversion on machines that hold the model.
+    """
 
-class RustCLI(ContractTests, unittest.TestCase):
-    language = "rust"
-    tools = ("cargo", "rustc")
+    model_dir = ROOT / "models"
 
+    @classmethod
+    def setUpClass(cls):
+        if os.environ.get("TEST_CLI_LANGUAGE") == "none":
+            raise unittest.SkipTest("CLI toolchains disabled by TEST_CLI_LANGUAGE=none")
+        cls.llm = cls.model_dir / "Unlimited-SVG-Q8_0.gguf"
+        cls.mmproj = cls.model_dir / "mmproj-Unlimited-SVG-F16.gguf"
+        if not (cls.llm.is_file() and cls.mmproj.is_file()):
+            raise unittest.SkipTest(
+                "model pair not present under models/; conversion evidence requires it"
+            )
+        cls.executable = executable_path(native_target())
+        if not cls.executable.is_file():
+            raise unittest.SkipTest("built CLI executable is missing")
 
-class CppCLI(ContractTests, unittest.TestCase):
-    language = "cpp"
-    tools = ("cmake",)
+    def test_converts_fixture_image(self):
+        fixture = ROOT / "tests" / "fixtures" / "svg-fixture.png"
+        self.assertTrue(fixture.is_file(), "tests/fixtures/svg-fixture.png is required")
+        with tempfile.TemporaryDirectory(prefix="svg-convert ") as scratch:
+            output = Path(scratch) / "converted.svg"
+            command = [
+                os.fspath(self.executable),
+                "-m", os.fspath(self.llm),
+                "--mmproj", os.fspath(self.mmproj),
+                "--image", os.fspath(fixture),
+                "-p", "SVG:", "-c", "32768", "-n", "30000",
+                "--temp", "0.6", "--no-mmproj-offload", "-ngl", "999",
+                "--no-warmup", "--jinja",
+            ]
+            result = subprocess.run(command, capture_output=True, timeout=3600)
+            self.assertEqual(result.returncode, 0, msg=result.stderr.decode("utf-8")[-2000:])
+            stdout = result.stdout.decode("utf-8")
+            match = SVG_PATTERN.search(stdout)
+            self.assertIsNotNone(match, "stdout must contain a complete <svg>...</svg>")
+            svg = match.group()
+            ET.fromstring(svg)  # raises on malformed XML
+            output.write_text(svg, encoding="utf-8")
+            self.assertGreater(len(svg), 100)
 
 
 if __name__ == "__main__":
