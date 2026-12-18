@@ -1,8 +1,29 @@
 {
-  "schema": 1,
-  "cases": [
-    {"args": ["--version"], "exitCode": 0, "stdout": "", "stderrPattern": "version: \\d+\\.\\d+\\.[^\\n]*\\nbuilt with [^\\n]*\\n"},
-    {"args": ["--help"], "exitCode": 0, "stdoutPattern": "(?s)----- common params -----\\n.*", "stderr": ""},
-    {"args": ["--no-such-flag"], "exitCode": 1, "stdout": "", "stderr": "error: invalid argument: --no-such-flag\n"}
-  ]
+ "schema": 1,
+ "cases": [
+  {
+   "args": [
+    "--version"
+   ],
+   "exitCode": 0,
+   "stdout": "",
+   "stderrPattern": "version: \\d+\\.\\d+\\.[^\\n]*\\r?\\nbuilt with [^\\n]*\\r?\\n"
+  },
+  {
+   "args": [
+    "--help"
+   ],
+   "exitCode": 0,
+   "stdoutPattern": "(?s)----- common params -----\\r?\\n.*",
+   "stderr": ""
+  },
+  {
+   "args": [
+    "--no-such-flag"
+   ],
+   "exitCode": 1,
+   "stdout": "",
+   "stderrPattern": "error: invalid argument: --no-such-flag\\r?\\n"
+  }
+ ]
 }
