@@ -135,7 +135,8 @@ def build(root, target, language=None, cross=False):
             ["cmake", "--build", str(output / "cmake"), "--config", "Release"],
         ]
     for command in commands:
-        subprocess.run(command, cwd=source, env=env, check=True, timeout=600)
+        # The llama.cpp C++ build exceeds 600 s on 2-core CI runners.
+        subprocess.run(command, cwd=source, env=env, check=True, timeout=3600)
     if target == native:
         if selected == "go":
             # The race detector requires cgo; the static build env above
