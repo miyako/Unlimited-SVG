@@ -126,12 +126,18 @@ def plan(root, version, repository=None):
         r'(?:\s*:\s*[^=\r\n]+|\s+string)?\s*=\s*")(?P<version>[^"\r\n]*)"')
     component = Path("component") / config["repository"]
     feature = config.get("feature_class", "Greeting")
+    # A bundled starter CLI embeds the component version in its `--version`
+    # protocol response. An independently versioned third-party CLI (declared
+    # with template.json "cli_version_bundled": false) keeps its own upstream
+    # version; the component version then lives only in the metadata and the
+    # optional bounded version_surfaces registry.
+    bundled = config.get("cli_version_bundled", True)
     source = {"go": "cli/main.go", "rust": "cli/src/main.rs", "cpp": "cli/main.cpp"}[config["language"]]
-    source_text = read(source)
+    source_text = read(source) if bundled else None
     placeholders = {"go": ("%s",), "rust": ("{}",), "cpp": (")",)}[config["language"]]
-    count = literal(source, protocol, placeholders=placeholders)
+    count = literal(source, protocol, placeholders=placeholders) if bundled else 0
     # Combine edits against the original text, rather than losing a protocol edit.
-    if re.search(assignment, source_text):
+    if bundled and re.search(assignment, source_text):
         for match in re.finditer(assignment, source_text):
             if match["version"] != old:
                 raise ValueError(f"inconsistent component version in {source}")
@@ -140,10 +146,10 @@ def plan(root, version, repository=None):
         if updates[source] == source_text:
             updates.pop(source)
         count += 1
-    if not count and not (config["language"] == "rust" and 'env!("CARGO_PKG_VERSION")' in source_text):
+    if bundled and not count and not (config["language"] == "rust" and 'env!("CARGO_PKG_VERSION")' in source_text):
         raise ValueError(f"missing supported CLI version surface: {source}")
 
-    if config["language"] == "rust":
+    if bundled and config["language"] == "rust":
         for relative, header in (("cli/Cargo.toml", r"\[package\]"),
                                  ("cli/Cargo.lock", r"\[\[package\]\]")):
             before = read(relative)
@@ -160,7 +166,7 @@ def plan(root, version, repository=None):
                 raise ValueError(f"inconsistent CLI package version in {relative}")
             changed = re.sub(pattern, lambda m: m[0].replace('"' + old + '"', '"' + version + '"'), block[0])
             save(relative, before, before[:block.start()] + changed + before[block.end():])
-    elif config["language"] == "cpp":
+    elif bundled and config["language"] == "cpp":
         cmake = "cli/CMakeLists.txt"
         literal(cmake, r'(?i:\bproject\(\s*' + re.escape(config["cli"])
                 + r'\s+VERSION\s+)(?P<version>[^\s)]+)')
@@ -178,13 +184,14 @@ def plan(root, version, repository=None):
     feature_path = component / "Project/Sources/Classes" / (feature + ".4dm")
     # Adopted features sometimes expose a component version on the constructor.
     literal(feature_path, r'(?i:\bThis\.(?:componentVersion|cliVersion|version)\s*:=\s*")(?P<version>[^"\r\n]*)"')
-    literal("tests/host/Project/Sources/Methods/Smoke.4dm",
-            r'\.value\.version\s*[#=]\s*"(?P<version>[^"\r\n]+)"', required=True)
-    literal("README.md", r"^\|[^\n]*`" + re.escape(config["cli"])
-            + r" --version`[^\n]*" + protocol, required=True)
-    literal(component / "Documentation/Classes" / (feature + ".md"), protocol, required=True)
-    # The independent Python CLI test also contains a literal --version response.
-    literal("tests/test_cli.py", protocol, required=True)
+    if bundled:
+        literal("tests/host/Project/Sources/Methods/Smoke.4dm",
+                r'\.value\.version\s*[#=]\s*"(?P<version>[^"\r\n]+)"', required=True)
+        literal("README.md", r"^\|[^\n]*`" + re.escape(config["cli"])
+                + r" --version`[^\n]*" + protocol, required=True)
+        literal(component / "Documentation/Classes" / (feature + ".md"), protocol, required=True)
+        # The independent Python CLI test also contains a literal --version response.
+        literal("tests/test_cli.py", protocol, required=True)
 
     def payload(value, *, placeholder=False):
         if isinstance(value, dict) and "version" in value and type(value.get("protocol")) is int and value["protocol"] == 1:
@@ -209,7 +216,8 @@ def plan(root, version, repository=None):
             return value
         raise ValueError("missing protocol/version fields in version contract")
 
-    for relative in ("tests/host/contract.json", "tests/cli-contract.json"):
+    if bundled:
+      for relative in ("tests/host/contract.json", "tests/cli-contract.json"):
         before = read(relative)
         contract = parse_json(before)
         if not isinstance(contract, dict) or contract.get("schema") != 1:

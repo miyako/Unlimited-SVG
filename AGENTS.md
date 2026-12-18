@@ -709,6 +709,20 @@ registry; default `[]` requires no configuration. Supported entries are:
 ]
 ```
 
+`template.json` also accepts `"cli_version_bundled": false` for destinations
+whose `cli/` wraps an independently versioned third-party CLI instead of the
+selected-language starter. The starter CLI embeds the component version in its
+`--version` protocol response and Bump version rewrites those surfaces; with
+the flag set, plan validation and Bump version skip every bundled CLI version
+surface (the language source file, the CMake/Cargo package version, the
+README/Documentation/test protocol literals and the exact version contract
+assertions) and the component version lives only in `template.json`,
+`package.json` and the optional `version_surfaces` registry. The third-party
+CLI's own version contract must then be asserted explicitly by the destination
+(for example a pinned upstream version vector in `tests/cli-contract.json`).
+The flag changes no other gate: native builds, compilation, packaging,
+acceptance and signing remain fully enforced.
+
 JSON pointers address Object properties, not array elements; escape `~` and `/`
 with `~0` and `~1`. Literal delimiters select an exact positive occurrence count.
 Every selected field must equal the current component version, including on a

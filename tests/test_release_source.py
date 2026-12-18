@@ -158,6 +158,25 @@ class ReleaseSourceTests(unittest.TestCase):
                              for call in commands.call_args_list))
         self.available.assert_not_called()
 
+    def test_independent_cli_version_skips_bundled_cli_surfaces(self):
+        """cli_version_bundled:false keeps upstream CLI versions out of the plan."""
+        template = self.root / "template.json"
+        value = json.loads(template.read_text(encoding="utf-8"))
+        # Corrupt the bundled CLI version surface first: the default plan
+        # (bundled starter) must reject it, the declared independent mode must
+        # not read or rewrite the CLI at all.
+        main = self.root / "cli" / "main.go"
+        main.write_text(main.read_text(encoding="utf-8").replace("0.1.0", "9.9.9"),
+                        encoding="utf-8")
+        with self.assertRaises(ValueError):
+            bump_release.plan(self.root, "0.1.1", self.repository)
+        value["cli_version_bundled"] = False
+        template.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n",
+                            encoding="utf-8")
+        config, updates = bump_release.plan(self.root, "0.1.1", self.repository)
+        self.assertEqual(config["cli_version_bundled"], False)
+        self.assertEqual(updates, {})
+
     def test_repeated_bump_increments_current_source_without_stable_tags(self):
         previous = self.git("rev-parse", "HEAD")
         for mode, version in (("patch", "0.1.1"), ("patch", "0.1.2"),
