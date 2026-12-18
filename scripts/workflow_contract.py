@@ -387,6 +387,12 @@ def validate(root=ROOT):
             "compiler/signing environment must use the version SHA/tag")
     command(compile_job, "ci_config.py validate")
     command(compile_job, "ci_config.py download-tool4d")
+    assets_index = command(compile_job, "ci_config.py cli-release-assets")[0]
+    upload_steps = [index for index, step in enumerate(compile_job["steps"])
+                    if step.get("uses") == "actions/upload-artifact@v4"
+                    and step.get("with", {}).get("name") == "compiled-release"]
+    require(len(upload_steps) == 1 and assets_index < upload_steps[0],
+            "standalone CLI assets must exist before the compiled-release upload")
     acceptance = [step for step in compile_job["steps"] if "scripts/accept_hosted.py" in step.get("run", "")]
     require(len(acceptance) == 2, "require separate unsigned/signed acceptance branches")
     for step, enabled in zip(acceptance, ("false", "true")):
@@ -468,6 +474,8 @@ def validate(root=ROOT):
             elif artifact != "component-resources":
                 require("dist/*.zip" in step["with"]["path"]
                         and "dist/*.acceptance.json" in step["with"]["path"]
+                        and ("dist/*.cli-assets.json" in step["with"]["path"]
+                             or artifact != "compiled-release")
                         and step["with"].get("if-no-files-found") == "error",
                         "accepted ZIP and adjacent evidence are required")
     policy = command(version, "sign_release.py")[1]

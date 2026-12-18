@@ -223,6 +223,10 @@ jobs:
           python scripts/accept_hosted.py --repository "$GITHUB_REPOSITORY"
           --tool4d .tools/tool4d.app/Contents/MacOS/tool4d --tag "$RELEASE_TAG"
           --require-apple-signing
+      # The standalone CLI assets bind the accepted component ZIP, so they are
+      # created before the compiled-release upload that publishes them.
+      - name: Create the verified standalone CLI release assets
+        run: python scripts/ci_config.py cli-release-assets --release --tag "$RELEASE_TAG"
       - uses: actions/upload-artifact@v4
         with:
           name: compiled-release
@@ -231,11 +235,9 @@ jobs:
             dist/*.dmg
             dist/*-signing.json
             dist/*.acceptance.json
-            dist/*-cli-assets.json
+            dist/*.cli-assets.json
           if-no-files-found: error
           retention-days: 7
-      - name: Create the verified standalone CLI release assets
-        run: python scripts/ci_config.py cli-release-assets --release --tag "$RELEASE_TAG"
       - name: Retain source, compiler and final-host diagnostics even on failure
         if: always()
         uses: actions/upload-artifact@v4
