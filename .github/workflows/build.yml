@@ -62,6 +62,10 @@ jobs:
       artifact_id: ${{ steps.unsigned.outputs.artifact-id }}
       artifact_digest: ${{ steps.unsigned.outputs.artifact-digest }}
     steps:
+      # Windows runners default to core.autocrlf=true, which checks out CRLF
+      # and changes the CLI source provenance digest against the native build.
+      - name: Disable autocrlf
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.preflight.outputs.source_sha }}
@@ -120,6 +124,10 @@ jobs:
       GITHUB_REPOSITORY_OWNER_ID: ${{ github.repository_owner_id }}
       GITHUB_TOKEN: ${{ github.token }}
     steps:
+      # Windows runners default to core.autocrlf=true, which checks out CRLF
+      # and changes the CLI source provenance digest against the native build.
+      - name: Disable autocrlf
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.preflight.outputs.source_sha }}
