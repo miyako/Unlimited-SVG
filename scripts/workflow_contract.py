@@ -297,7 +297,8 @@ def validate(root=ROOT):
     stage_steps = stage["steps"]
     require(len(stage_steps) == 5
             and stage_steps[0].get("uses") == "actions/checkout@v4"
-            and stage_steps[0].get("with") == {"ref": "${{ needs.preflight.outputs.source_sha }}"}
+            and stage_steps[0].get("with") == {"ref": "${{ needs.preflight.outputs.source_sha }}",
+                                               "submodules": "recursive"}
             and stage_steps[1].get("uses") == "actions/setup-python@v5"
             and stage_steps[2].get("uses") == "actions/download-artifact@v4"
             and stage_steps[2].get("with") == {"name": "cli-windows-x64", "path": "build/windows-x64"}
@@ -341,7 +342,8 @@ def validate(root=ROOT):
     verify_steps = verify_job["steps"]
     require(len(verify_steps) == 7
             and verify_steps[0].get("uses") == "actions/checkout@v4"
-            and verify_steps[0].get("with") == {"ref": "${{ needs.preflight.outputs.source_sha }}"}
+            and verify_steps[0].get("with") == {"ref": "${{ needs.preflight.outputs.source_sha }}",
+                                                "submodules": "recursive"}
             and verify_steps[1].get("uses") == "actions/setup-python@v5"
             and verify_steps[2].get("uses") == "actions/download-artifact@v4"
             and verify_steps[2].get("with") == {"name": "cli-windows-x64", "path": "build/windows-x64"}
