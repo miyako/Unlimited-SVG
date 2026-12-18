@@ -219,7 +219,8 @@ def validate(root=ROOT):
             elif (name, job_name) == ("build", "windows_verify"):
                 permissions = {"contents": "read", "actions": "read"}
             require(job.get("permissions") == permissions, "unexpected job write permission")
-            require(name == "ci" or (job_name in {"windows_sign", "windows_verify"} and "if" in job)
+            require(name == "ci" or (job_name in {"windows_sign", "windows_verify", "compile", "publish"}
+                                     and "if" in job)
                     or "if" not in job, "release jobs cannot bypass acceptance")
             require("continue-on-error" not in job, "job failure bypass prohibited")
             for step in job.get("steps", []):
@@ -365,6 +366,17 @@ def validate(root=ROOT):
                 "if-no-files-found": "error", "retention-days": 7},
             "Windows verification must produce the exact manifest-bound native artifact")
     compile_job = build["jobs"]["compile"]
+    # Explicit fail-closed need-success conditions: a skipped windows_sign
+    # (unsigned policy) propagates its skip through the dependency chain, so
+    # compilation and publication must override the implicit default while
+    # still requiring every need to have actually succeeded.
+    compile_condition = ("always() && needs.preflight.result == 'success' && "
+                         "needs.native.result == 'success' && "
+                         "needs.windows_verify.result == 'success'")
+    publish_condition = ("always() && needs.preflight.result == 'success' && "
+                         "needs.compile.result == 'success'")
+    require(compile_job.get("if") == compile_condition,
+            "compilation must require explicit success of every need")
     windows_downloads = [step["with"]["name"] for step in compile_job["steps"]
                          if step.get("uses") == "actions/download-artifact@v4"
                          and step.get("with", {}).get("path") == "build/windows-x64"]
@@ -400,6 +412,8 @@ def validate(root=ROOT):
                 if step is not acceptance[1]:
                     require("secrets." not in text, "secrets must only reach the gated signing stage")
     publication = command(build["jobs"]["publish"], "scripts/release_assets.py")[1]
+    require(build["jobs"]["publish"].get("if") == publish_condition,
+            "publication must require explicit success of every need")
     require("--create-tag --publish" in publication["run"]
             and '"$RELEASE_SHA"' in publication["run"], "verify accepted assets before atomic tag/publication")
     require(publication["env"].get("RELEASE_SHA") == "${{ needs.preflight.outputs.source_sha }}"
