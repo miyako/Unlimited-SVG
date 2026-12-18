@@ -6,7 +6,7 @@
   "cli": "llama-mtmd-cli",
   "language": "cpp",
   "feature": "Convert an input image to an SVG document using the bundled llama-mtmd-cli and the baidu/Unlimited-SVG DeepSeek-OCR model",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "feature_class": "SVG",
   "cli_version_bundled": false
 }
