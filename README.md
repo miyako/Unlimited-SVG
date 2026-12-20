@@ -121,7 +121,7 @@ Each release also publishes the raw multimodal CLI for non-4D automation:
 | Asset | Contents |
 | --- | --- |
 | `llama-mtmd-cli-macos-universal.zip` | x86_64 + arm64 Mach-O (byte-identical to the component's bundled binary) |
-| `llama-mtmd-cli-windows-x64.zip` | x64 PE; Authenticode-signed when the release policy opts the version in |
+| `llama-mtmd-cli-windows-x64.zip` | x64 PE, Authenticode-signed through the central signing service (every version) |
 | `llama-mtmd-cli-windows-arm.zip` | Windows ARM64 build, unsigned, for standalone experimentation |
 
 A working invocation (what the component sends):
@@ -208,8 +208,13 @@ standalone CLI ZIPs and their evidence JSON) and only then creates the
 prefix-free tag and GitHub release. Signing is opt-in through
 `release-policy.json` (`apple_notarized_versions`,
 `windows_authenticode_versions`); defaults are unsigned, and local unsigned
-acceptance needs no credentials. Hosted 4D stages are enabled by the
-repository variable `FOURD_ENABLED=true`.
+acceptance needs no credentials. This repository signs **every** Windows
+release (`windows_authenticode_versions: ["*"]`): `windows_stage` uploads only
+the tested `llama-mtmd-cli.exe`, the central signing service returns the signed
+binary plus `evidence.json`, and `windows_verify` re-checks the PE fields,
+Authenticode chain, publisher and CLI vectors before the executable is
+accepted into the bundle. Hosted 4D stages are enabled by the repository
+variable `FOURD_ENABLED=true`.
 
 The inherited workflow semantics are enforced by `workflow-contract.json`
 ([AGENTS.md](AGENTS.md#enforced-generated-contract-and-bounded-configuration)).
@@ -227,9 +232,13 @@ secret values. The
 `scripts/set-release-secrets.sh` helper register the six required Apple
 secret names in the destination repository from the user's own terminal;
 Windows Authenticode additionally requires explicit enrollment in the central
-signing policy. Missing credentials leave the signed path unavailable — the
-pipeline never silently falls back to unsigned publication for a version the
-policy requires signed.
+signing policy ([`miyako/4d-windows-signing`](https://github.com/miyako/4d-windows-signing)):
+this repository is allowlisted for its `build.yml` caller on `refs/heads/main`
+with the exact file `llama-mtmd-cli.exe`. No Azure credential is stored here;
+the reusable workflow performs its own caller authorization and OIDC login.
+Missing credentials or a missing allowlist entry leave the signed path
+unavailable — the pipeline never silently falls back to unsigned publication
+for a version the policy requires signed.
 
 ## Licensing and provenance
 

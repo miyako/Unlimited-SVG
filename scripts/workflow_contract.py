@@ -352,9 +352,13 @@ def validate(root=ROOT):
             and verify_steps[3].get("with") == {"name": "cli-windows-x64", "path": "build/windows-x64"}
             and verify_steps[4].get("if") == "needs.preflight.outputs.windows_signing == 'true'"
             and verify_steps[4].get("uses") == "actions/download-artifact@v4"
+            # Download by artifact ID otherwise extracts into
+            # build/central-signed/<artifact-name>/, which the exact-layout
+            # verifier rejects; merge-multiple flattens the single artifact.
             and verify_steps[4].get("with") == {
                 "artifact-ids": "${{ needs.windows_sign.outputs.signed-artifact-id }}",
-                "path": "build/central-signed"}
+                "path": "build/central-signed",
+                "merge-multiple": True}
             and verify_steps[5].get("if") == "needs.preflight.outputs.windows_signing == 'false'"
             and verify_steps[5].get("run") == "python scripts/windows_signing.py finalize"
             and verify_steps[6].get("if") == "needs.preflight.outputs.windows_signing == 'true'"
