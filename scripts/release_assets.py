@@ -92,8 +92,6 @@ def verify_cli_assets(root, config, revision, source, windows_manifest, arm_mani
                     or binary.get("target") != ("windows-x64" if suffix == "windows-x64" else "windows-arm64")):
                 raise ValueError("standalone Windows CLI is not bound to accepted native evidence: " + suffix)
             signed = manifest.get("windows_signing") is not None
-            if suffix == "windows-arm" and signed:
-                raise ValueError("central Windows signing covers only the bundled Windows x64 executable")
             if binary.get("signed") is not signed:
                 raise ValueError("standalone Windows CLI signing state is inconsistent: " + suffix)
         paths.append(path)
@@ -187,11 +185,17 @@ def verify_windows_signing(manifest, config, repository, revision):
                 or artifact["size_in_bytes"] <= 0):
             raise ValueError("Windows signing artifact metadata does not match central run outputs")
     files = evidence.get("files")
-    if not isinstance(files, list) or len(files) != 1 or not isinstance(files[0], dict):
-        raise ValueError("central signing evidence must cover exactly the configured CLI")
-    entry = files[0]
+    target = manifest.get("target")
+    if target not in ("windows-x64", "windows-arm64"):
+        raise ValueError("Windows signing proof has an unknown target")
+    policy = config["cli"] + (".exe" if target == "windows-x64" else "-arm64.exe")
+    shipped = {config["cli"] + ".exe", config["cli"] + "-arm64.exe"}
+    if (not isinstance(files, list) or any(not isinstance(record, dict) for record in files)
+            or {record.get("path") for record in files} != shipped):
+        raise ValueError("central signing evidence must cover every published Windows CLI")
+    entry = next(record for record in files if record.get("path") == policy)
     signature = entry.get("signature")
-    if (entry.get("path") != config["cli"] + ".exe"
+    if (entry.get("path") != policy
             or entry.get("original_sha256") != signing["unsigned_binary_sha256"]
             or entry.get("signed_sha256") != signing["binary_sha256"]
             or not isinstance(signature, dict) or signature.get("valid") is not True
@@ -330,11 +334,15 @@ def verify_assets(root, repository, tag, revision, apple_signing=False):
     if windows_policy:
         if not isinstance(windows_step, dict) or windows_step.get("status") != "passed":
             raise ValueError("Windows signing policy requires central signed-artifact acceptance")
-        proof = verify_windows_signing(windows_manifest, config, repository, revision)
-        if windows_step.get("details") != proof:
+        proofs = {
+            target: verify_windows_signing(manifest, config, repository, revision)
+            for target, manifest in (("windows-x64", windows_manifest),
+                                      ("windows-arm64", arm_manifest))
+        }
+        if windows_step.get("details") != proofs:
             raise ValueError("Windows signing acceptance differs from the native build manifest")
     elif (not isinstance(windows_step, dict) or windows_step.get("status") != "not_run"
-          or "windows_signing" in windows_manifest):
+          or "windows_signing" in windows_manifest or "windows_signing" in arm_manifest):
         raise ValueError("unsigned Windows policy cannot conceal signing evidence")
     cli_paths, cli_evidence = verify_cli_assets(
         root, config, revision, source, windows_manifest, arm_manifest, assets[0])

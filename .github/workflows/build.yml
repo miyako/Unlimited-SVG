@@ -77,7 +77,11 @@ jobs:
         with:
           name: cli-windows-x64
           path: build/windows-x64
-      - name: Verify native Windows build and stage its executable
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli-windows-arm64
+          path: build/windows-arm64
+      - name: Verify native Windows builds and stage their executables
         id: snapshot
         env:
           RELEASE_SHA: ${{ needs.preflight.outputs.source_sha }}
@@ -86,7 +90,7 @@ jobs:
         id: unsigned
         with:
           name: windows-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
-          path: build/windows-unsigned/${{ steps.snapshot.outputs.cli }}.exe
+          path: build/windows-unsigned
           if-no-files-found: error
           retention-days: 1
 
@@ -139,6 +143,10 @@ jobs:
         with:
           name: cli-windows-x64
           path: build/windows-x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli-windows-arm64
+          path: build/windows-arm64
       # download-artifact nests path-only downloads under
       # <path>/<artifact-name>/, which hid evidence.json from the exact-layout
       # verifier. merge-multiple flattens the single artifact into the path root.

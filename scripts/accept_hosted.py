@@ -65,6 +65,7 @@ def accept(root, repository, tool4d, tag=None, require_apple_signing=False):
         if not version.stdout.strip():
             raise ValueError("tool4d version is unverified")
         report["tool4d"] = {"version": version.stdout.strip(), "binary_sha256": sha256(tool)}
+        proofs = {}
         for target in CLI_ASSET_TARGETS:
             executable = root / "build" / target / (config["cli"] + (
                 ".exe" if target.startswith("windows") else ""))
@@ -72,11 +73,14 @@ def accept(root, repository, tool4d, tag=None, require_apple_signing=False):
             if manifest.get("execution") != "passed":
                 raise ValueError("hosted acceptance requires native CLI execution: " + target)
             report["steps"]["cli_test_" + target] = {"status": "passed", "details": manifest}
-            if target == "windows-x64" and windows_signing_required and tag is not None:
+            if target.startswith("windows") and windows_signing_required and tag is not None:
                 if not isinstance(manifest.get("windows_signing"), dict):
-                    raise ValueError("Windows signing policy requires central signed-artifact acceptance")
-                proof = verify_windows_signing(manifest, config, repository, report["commit"])
-                report["steps"]["windows_signing"] = {"status": "passed", "details": proof}
+                    raise ValueError("Windows signing policy requires central signed-artifact acceptance: "
+                                     + target)
+                proofs[target] = verify_windows_signing(
+                    manifest, config, repository, report["commit"])
+        if proofs:
+            report["steps"]["windows_signing"] = {"status": "passed", "details": proofs}
         step("assembly", lambda: assemble(root))
         source = step("source_host", lambda: test_4d(root, tool))
         (output.parent / "source-host-status.json").write_text(json.dumps(source, indent=2) + "\n")
