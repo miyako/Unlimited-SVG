@@ -344,7 +344,7 @@ def validate(root=ROOT):
                 "GITHUB_TOKEN": "${{ github.token }}"},
             "Windows verification must handle only signed success or policy-disabled skip")
     verify_steps = verify_job["steps"]
-    require(len(verify_steps) == 9
+    require(len(verify_steps) == 10
             and verify_steps[0].get("run") == "git config --global core.autocrlf false"
             and verify_steps[1].get("uses") == "actions/checkout@v4"
             and verify_steps[1].get("with") == {"ref": "${{ needs.preflight.outputs.source_sha }}",
@@ -371,6 +371,13 @@ def validate(root=ROOT):
             and verify_steps[8].get("uses") == "actions/upload-artifact@v4"
             and verify_steps[8].get("with") == {
                 "name": "cli-windows-release", "path": "build/windows-x64/*",
+                "if-no-files-found": "error", "retention-days": 7}
+            # The ARM64 executable is published as a standalone asset and never
+            # enters the component, so its manifest travels separately.
+            and verify_steps[9].get("uses") == "actions/upload-artifact@v4"
+            and verify_steps[9].get("with") == {
+                "name": "cli-windows-arm64-manifest",
+                "path": "build/windows-arm64/build-manifest.json",
                 "if-no-files-found": "error", "retention-days": 7},
             "Windows verification must produce the exact manifest-bound native artifact")
     compile_job = build["jobs"]["compile"]
@@ -390,6 +397,11 @@ def validate(root=ROOT):
                          and step.get("with", {}).get("path") == "build/windows-x64"]
     require(windows_downloads == ["cli-windows-release"],
             "component assembly must consume the verified Windows release artifact")
+    arm_manifest_downloads = [step["with"]["name"] for step in compile_job["steps"]
+                              if step.get("uses") == "actions/download-artifact@v4"
+                              and step.get("with", {}).get("path") == "build/windows-arm64"]
+    require(arm_manifest_downloads == ["cli-windows-arm64", "cli-windows-arm64-manifest"],
+            "the standalone ARM64 asset must use the manifest that records its signature")
     require(compile_job["env"].get("RELEASE_SHA") == "${{ needs.preflight.outputs.source_sha }}"
             and compile_job["env"].get("RELEASE_TAG") == "${{ needs.preflight.outputs.release_tag }}",
             "compiler/signing environment must use the version SHA/tag")
