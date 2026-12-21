@@ -172,13 +172,13 @@ jobs:
           path: build/windows-x64/*
           if-no-files-found: error
           retention-days: 7
-      # finalize rewrote both manifests; the ARM64 one is not part of the x64
-      # upload above, and the standalone ARM asset acceptance needs the record
-      # of the central signature.
+      # The ARM64 executable ships as a standalone asset and never enters the
+      # component, so finalize's signed executable and rewritten manifest are
+      # not part of the x64 upload above.
       - uses: actions/upload-artifact@v4
         with:
-          name: cli-windows-arm64-manifest
-          path: build/windows-arm64/build-manifest.json
+          name: cli-windows-arm64-signed
+          path: build/windows-arm64/*
           if-no-files-found: error
           retention-days: 7
 
@@ -225,7 +225,7 @@ jobs:
           path: build/windows-arm64
       - uses: actions/download-artifact@v4
         with:
-          name: cli-windows-arm64-manifest
+          name: cli-windows-arm64-signed
           path: build/windows-arm64
       - name: Download SHA-256-verified tool4D
         run: python scripts/ci_config.py download-tool4d

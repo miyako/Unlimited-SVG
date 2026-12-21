@@ -376,8 +376,7 @@ def validate(root=ROOT):
             # enters the component, so its manifest travels separately.
             and verify_steps[9].get("uses") == "actions/upload-artifact@v4"
             and verify_steps[9].get("with") == {
-                "name": "cli-windows-arm64-manifest",
-                "path": "build/windows-arm64/build-manifest.json",
+                "name": "cli-windows-arm64-signed", "path": "build/windows-arm64/*",
                 "if-no-files-found": "error", "retention-days": 7},
             "Windows verification must produce the exact manifest-bound native artifact")
     compile_job = build["jobs"]["compile"]
@@ -400,7 +399,7 @@ def validate(root=ROOT):
     arm_manifest_downloads = [step["with"]["name"] for step in compile_job["steps"]
                               if step.get("uses") == "actions/download-artifact@v4"
                               and step.get("with", {}).get("path") == "build/windows-arm64"]
-    require(arm_manifest_downloads == ["cli-windows-arm64", "cli-windows-arm64-manifest"],
+    require(arm_manifest_downloads == ["cli-windows-arm64", "cli-windows-arm64-signed"],
             "the standalone ARM64 asset must use the manifest that records its signature")
     require(compile_job["env"].get("RELEASE_SHA") == "${{ needs.preflight.outputs.source_sha }}"
             and compile_job["env"].get("RELEASE_TAG") == "${{ needs.preflight.outputs.release_tag }}",
