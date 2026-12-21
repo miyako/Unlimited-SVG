@@ -72,17 +72,18 @@ def snapshot(root):
     release_revision(root)
     items = payloads(root, config)
     for target, item in items.items():
-        for path in (item["binary"], item["manifest"]):
-            regular(path)
+        regular(item["binary"])
         status = verify(root, target, item["binary"])
         if status.get("execution") != "passed":
             raise ValueError("Windows signing requires a natively tested CLI: " + target)
     if backup.exists() or any(path.is_symlink() for path in (backup, *backup.parents)):
         raise ValueError("Windows unsigned snapshot already exists or traverses a symlink")
     backup.mkdir()
+    # Only executables go into the signing artifact: the central service
+    # rejects any file that is not a PE, and the build manifests stay in
+    # build/<target>/ for finalize.
     for item in items.values():
         shutil.copyfile(item["binary"], backup / item["policy"])
-        shutil.copyfile(item["manifest"], backup / (item["policy"] + ".build-manifest.json"))
     if os.environ.get("GITHUB_OUTPUT"):
         with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
             output.write("cli=" + config["cli"] + "\n")
