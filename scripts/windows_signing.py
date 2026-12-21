@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify an Authenticode signing transformation of the native Windows CLI."""
+"""Verify an Authenticode signing transformation of the native Windows CLIs."""
 import argparse
 import json
 import os
@@ -18,15 +18,42 @@ from build_provenance import commit, sha256, verify
 from ci_config import load_config
 
 
-TARGET = "windows-x64"
+# Machine types of the PE images this template publishes. windows-arm64 is a
+# native standalone-CLI asset: it never enters the component, but it is
+# published, so every executable in a release has to carry Authenticode.
+TARGETS = {"windows-x64": 0x8664, "windows-arm64": 0xAA64}
+WINDOWS_X64 = "windows-x64"
+
+
+def policy_name(config, target):
+    """Return the centrally allowlisted file name of one Windows target."""
+    suffix = ".exe" if target == WINDOWS_X64 else "-arm64.exe"
+    return config["cli"] + suffix
 
 
 def paths(root):
     root = Path(root).resolve()
     config = load_config(root, initialized=True)
-    binary = root / "build" / TARGET / (config["cli"] + ".exe")
     backup = root / "build" / "windows-unsigned"
-    return root, config, binary, backup
+    return root, config, backup
+
+
+def payloads(root, config):
+    """Describe every built Windows target that has to be signed and published."""
+    result = {}
+    for target, machine in TARGETS.items():
+        binary = root / "build" / target / (config["cli"] + ".exe")
+        if target != WINDOWS_X64 and not binary.parent.is_dir():
+            continue
+        result[target] = {
+            "binary": binary,
+            "manifest": binary.with_name("build-manifest.json"),
+            "policy": policy_name(config, target),
+            "machine": machine,
+        }
+    if WINDOWS_X64 not in result:
+        raise ValueError("the Windows x64 CLI build is missing")
+    return result
 
 
 def release_revision(root):
@@ -41,33 +68,35 @@ def regular(path):
 
 
 def snapshot(root):
-    root, config, binary, backup = paths(root)
+    root, config, backup = paths(root)
     release_revision(root)
-    manifest = binary.with_name("build-manifest.json")
-    regular(binary)
-    regular(manifest)
-    status = verify(root, TARGET, binary)
-    if status.get("execution") != "passed":
-        raise ValueError("Windows signing requires a natively tested CLI")
+    items = payloads(root, config)
+    for target, item in items.items():
+        for path in (item["binary"], item["manifest"]):
+            regular(path)
+        status = verify(root, target, item["binary"])
+        if status.get("execution") != "passed":
+            raise ValueError("Windows signing requires a natively tested CLI: " + target)
     if backup.exists() or any(path.is_symlink() for path in (backup, *backup.parents)):
         raise ValueError("Windows unsigned snapshot already exists or traverses a symlink")
     backup.mkdir()
-    shutil.copyfile(binary, backup / binary.name)
-    shutil.copyfile(manifest, backup / manifest.name)
+    for item in items.values():
+        shutil.copyfile(item["binary"], backup / item["policy"])
+        shutil.copyfile(item["manifest"], backup / (item["policy"] + ".build-manifest.json"))
     if os.environ.get("GITHUB_OUTPUT"):
         with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
             output.write("cli=" + config["cli"] + "\n")
 
 
-def pe_fields(data):
+def pe_fields(data, machine):
     def require(condition):
         if not condition:
-            raise ValueError("invalid Windows x64 PE image")
+            raise ValueError("invalid Windows PE image")
 
     require(len(data) >= 64 and data[:2] == b"MZ")
     header = struct.unpack_from("<I", data, 60)[0]
     require(header >= 64 and header + 24 <= len(data) and data[header:header + 4] == b"PE\0\0")
-    require(struct.unpack_from("<H", data, header + 4)[0] == 0x8664)
+    require(struct.unpack_from("<H", data, header + 4)[0] == machine)
     optional = header + 24
     optional_size = struct.unpack_from("<H", data, header + 20)[0]
     require(optional_size >= 152 and optional + optional_size <= len(data))
@@ -77,11 +106,11 @@ def pe_fields(data):
     return optional + 64, directory, struct.unpack_from("<II", data, directory)
 
 
-def verify_transformation(unsigned, signed):
+def verify_transformation(unsigned, signed, machine):
     before = unsigned.read_bytes()
     after = signed.read_bytes()
-    checksum, directory, old_certificate = pe_fields(before)
-    new_checksum, new_directory, (offset, size) = pe_fields(after)
+    checksum, directory, old_certificate = pe_fields(before, machine)
+    new_checksum, new_directory, (offset, size) = pe_fields(after, machine)
     if (old_certificate != (0, 0) or (checksum, directory) != (new_checksum, new_directory)
             or offset < len(before) or offset > len(before) + 7 or offset % 8
             or size < 8 or offset + size != len(after) or any(after[len(before):offset])):
@@ -176,11 +205,15 @@ def verify_artifact_metadata(artifact_id, expected_digest, label):
     }
 
 
-def verify_central_artifact(root, config, binary, manifest, signed_dir):
+def verify_central_artifact(root, config, items, signed_dir):
     signed_dir = Path(signed_dir).resolve()
     if signed_dir.is_symlink() or not signed_dir.is_dir():
         raise ValueError("central signed artifact directory is missing or unsafe")
-    expected_names = {"evidence.json", "original/" + binary.name, "signed/" + binary.name}
+    names = sorted(item["policy"] for item in items.values())
+    expected_names = {"evidence.json"}
+    for name in names:
+        expected_names.add("original/" + name)
+        expected_names.add("signed/" + name)
     actual_names = {
         path.relative_to(signed_dir).as_posix()
         for path in signed_dir.rglob("*")
@@ -240,82 +273,98 @@ def verify_central_artifact(root, config, binary, manifest, signed_dir):
         raise ValueError("central signing run, artifact or policy provenance is malformed")
     unsigned_artifact = verify_artifact_metadata(input_id, input_digest, "unsigned")
     signed_artifact = verify_artifact_metadata(signed_id, signed_digest, "signed")
-    native = json.loads(manifest.read_text(encoding="utf-8"))
-    original = signed_dir / "original" / binary.name
-    signed = signed_dir / "signed" / binary.name
-    for path in (original, signed):
-        regular(path)
-    original_hash = hashlib.sha256(original.read_bytes()).hexdigest()
-    signed_hash = hashlib.sha256(signed.read_bytes()).hexdigest()
-    if (original.read_bytes() != binary.read_bytes()
-            or original_hash != native.get("binary_sha256")):
-        raise ValueError("central signing did not preserve the exact native Windows build")
     files = evidence.get("files")
-    if not isinstance(files, list) or len(files) != 1 or not isinstance(files[0], dict):
-        raise ValueError("central signing evidence must cover exactly one configured CLI")
-    file_record = files[0]
-    signature = file_record.get("signature")
-    if (file_record.get("path") != binary.name
-            or file_record.get("original_sha256") != original_hash
-            or file_record.get("signed_sha256") != signed_hash
-            or not isinstance(signature, dict)
-            or signature.get("valid") is not True
-            or signature.get("timestamped") is not True
-            or not isinstance(signature.get("subject"), str) or not signature["subject"]
-            or not isinstance(signature.get("profile_eku"), str) or not signature["profile_eku"]
-            or not re.fullmatch(r"[0-9a-f]{64}", str(signature.get("signer_root_sha256", "")).lower())
-            or not re.fullmatch(r"[0-9a-f]{64}", str(signature.get("timestamp_root_sha256", "")).lower())):
-        raise ValueError("central signing evidence lacks valid publisher, profile and timestamp checks")
-    verify_transformation(binary, signed)
-    verify_signature(signed, signature["subject"])
-    return {
-        "service_workflow_ref": expected_service,
-        "policy_ref": source["policy_ref"],
-        "policy_sha": source["policy_sha"],
-        "unsigned_artifact_id": input_id,
-        "unsigned_artifact_digest": input_digest,
-        "signed_artifact_id": signed_id,
-        "signed_artifact_digest": signed_digest,
-        "unsigned_artifact_metadata": unsigned_artifact,
-        "signed_artifact_metadata": signed_artifact,
-        "unsigned_binary_sha256": original_hash,
-        "binary_sha256": signed_hash,
-        "evidence": evidence,
-    }, signed
+    if (not isinstance(files, list) or len(files) != len(names)
+            or any(not isinstance(record, dict) for record in files)):
+        raise ValueError("central signing evidence must cover every configured CLI")
+    records = {record.get("path"): record for record in files}
+    if sorted(records) != names:
+        raise ValueError("central signing evidence does not cover exactly the configured CLIs")
+    result = {}
+    for target, item in items.items():
+        policy = item["policy"]
+        record = records[policy]
+        manifest = json.loads(item["manifest"].read_text(encoding="utf-8"))
+        original = signed_dir / "original" / policy
+        signed = signed_dir / "signed" / policy
+        for path in (original, signed):
+            regular(path)
+        original_hash = hashlib.sha256(original.read_bytes()).hexdigest()
+        signed_hash = hashlib.sha256(signed.read_bytes()).hexdigest()
+        if (original.read_bytes() != item["binary"].read_bytes()
+                or original_hash != manifest.get("binary_sha256")):
+            raise ValueError("central signing did not preserve the exact native Windows build: " + policy)
+        signature = record.get("signature")
+        if (record.get("original_sha256") != original_hash
+                or record.get("signed_sha256") != signed_hash
+                or not isinstance(signature, dict)
+                or signature.get("valid") is not True
+                or signature.get("timestamped") is not True
+                or not isinstance(signature.get("subject"), str) or not signature["subject"]
+                or not isinstance(signature.get("profile_eku"), str) or not signature["profile_eku"]
+                or not re.fullmatch(r"[0-9a-f]{64}", str(signature.get("signer_root_sha256", "")).lower())
+                or not re.fullmatch(r"[0-9a-f]{64}", str(signature.get("timestamp_root_sha256", "")).lower())):
+            raise ValueError(
+                "central signing evidence lacks valid publisher, profile and timestamp checks: " + policy)
+        verify_transformation(item["binary"], signed, item["machine"])
+        verify_signature(signed, signature["subject"])
+        result[target] = ({
+            "service_workflow_ref": expected_service,
+            "policy_ref": source["policy_ref"],
+            "policy_sha": source["policy_sha"],
+            "unsigned_artifact_id": input_id,
+            "unsigned_artifact_digest": input_digest,
+            "signed_artifact_id": signed_id,
+            "signed_artifact_digest": signed_digest,
+            "unsigned_artifact_metadata": unsigned_artifact,
+            "signed_artifact_metadata": signed_artifact,
+            "unsigned_binary_sha256": original_hash,
+            "binary_sha256": signed_hash,
+            "evidence": evidence,
+        }, signed)
+    return result
 
 
 def finalize(root, signed_dir=None):
-    root, config, binary, backup = paths(root)
+    root, config, backup = paths(root)
     release_revision(root)
-    manifest = binary.with_name("build-manifest.json")
-    for path in (binary, manifest):
-        regular(path)
-    status = verify(root, TARGET, binary)
-    if status.get("execution") != "passed":
-        raise ValueError("Windows release requires a natively tested CLI")
+    items = payloads(root, config)
+    for target, item in items.items():
+        for path in (item["binary"], item["manifest"]):
+            regular(path)
+        status = verify(root, target, item["binary"])
+        if status.get("execution") != "passed":
+            raise ValueError("Windows release requires a natively tested CLI: " + target)
     if signed_dir is None:
         if os.environ.get("WINDOWS_SIGNING") != "false":
             raise ValueError("signed Windows policy requires the central signer artifact")
         return
     if os.environ.get("WINDOWS_SIGNING") != "true":
         raise ValueError("central signing artifact is not authorized by version policy")
-    signing, signed = verify_central_artifact(root, config, binary, manifest, signed_dir)
-    signed_hash = signing["binary_sha256"]
+    signings = verify_central_artifact(root, config, items, signed_dir)
     backup.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(binary, backup / binary.name)
-    shutil.copyfile(manifest, backup / manifest.name)
-    shutil.copyfile(signed, binary)
-    smoke_test(binary, config["version"], root / "tests" / "cli-contract.json")
-    if sha256(binary) != signed_hash:
-        raise ValueError("signed Windows executable changed during CLI verification")
-    status["windows_signing"] = signing
-    status["binary_sha256"] = signed_hash
-    temporary = manifest.with_name("build-manifest.json.tmp")
-    if temporary.exists() or temporary.is_symlink():
-        raise ValueError("Windows signing manifest temporary path already exists")
-    temporary.write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
-    temporary.replace(manifest)
-    verify(root, TARGET, binary)
+    for target, item in items.items():
+        signing, signed = signings[target]
+        signed_hash = signing["binary_sha256"]
+        status = json.loads(item["manifest"].read_text(encoding="utf-8"))
+        shutil.copyfile(item["binary"], backup / item["policy"])
+        shutil.copyfile(item["manifest"], backup / (item["policy"] + ".build-manifest.json"))
+        shutil.copyfile(signed, item["binary"])
+        # The ARM64 executable cannot run on the x64 verification runner; the
+        # native execution evidence stays bound to the same binary hash and
+        # verify() re-checks that binding below.
+        if target == WINDOWS_X64:
+            smoke_test(item["binary"], config["version"], root / "tests" / "cli-contract.json")
+        if sha256(item["binary"]) != signed_hash:
+            raise ValueError("signed Windows executable changed during CLI verification: " + target)
+        status["windows_signing"] = signing
+        status["binary_sha256"] = signed_hash
+        temporary = item["manifest"].with_name("build-manifest.json.tmp")
+        if temporary.exists() or temporary.is_symlink():
+            raise ValueError("Windows signing manifest temporary path already exists")
+        temporary.write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(item["manifest"])
+        verify(root, target, item["binary"])
 
 
 def main():

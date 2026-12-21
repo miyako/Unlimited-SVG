@@ -278,8 +278,35 @@ class ReleaseAssetsTests(unittest.TestCase):
                 }],
             },
         }
+        # Both published Windows executables are centrally signed, so the
+        # evidence covers the ARM64 CLI as well.
+        evidence = signing["evidence"]
+        arm = self.root / "build" / "windows-arm64" / "example-cli.exe"
+        arm_manifest_path = arm.with_name("build-manifest.json")
+        arm_manifest = json.loads(arm_manifest_path.read_text())
+        arm_unsigned = arm_manifest["binary_sha256"]
+        arm_signed_binary = b"signed Windows ARM64 executable"
+        arm.write_bytes(arm_signed_binary)
+        arm_manifest["binary_sha256"] = hashlib.sha256(arm_signed_binary).hexdigest()
+        arm_signing = json.loads(json.dumps({**signing, "evidence": None}))
+        arm_signing["unsigned_binary_sha256"] = arm_unsigned
+        arm_signing["binary_sha256"] = arm_manifest["binary_sha256"]
+        arm_signing["evidence"] = evidence
+        evidence["files"].append({
+            "path": "example-cli-arm64.exe",
+            "original_sha256": arm_unsigned,
+            "signed_sha256": arm_manifest["binary_sha256"],
+            "signature": {
+                "valid": True, "timestamped": True, "subject": "CN=Example",
+                "profile_eku": "publisher", "signer_root_sha256": "c" * 64,
+                "timestamp_root_sha256": "d" * 64,
+            },
+        })
         manifest["windows_signing"] = signing
-        # The standalone windows-x64 CLI asset must mirror the signed binary,
+        arm_manifest["windows_signing"] = arm_signing
+        arm_manifest_path.write_text(json.dumps(arm_manifest))
+        self.report["steps"]["cli_test_windows-arm64"]["details"] = arm_manifest
+        # The standalone Windows CLI assets must mirror the signed binaries,
         # exactly as the release pipeline's finalize-then-create ordering does.
         x64 = self.root / "build" / "windows-x64" / "example-cli.exe"
         x64.write_bytes(signed_binary)
@@ -292,7 +319,9 @@ class ReleaseAssetsTests(unittest.TestCase):
             manifest_path.write_text(json.dumps(on_disk))
             ci_config.cli_release_assets(self.root)
         self.report["windows_signing_required"] = True
-        self.report["steps"]["windows_signing"] = {"status": "passed", "details": signing}
+        self.report["steps"]["windows_signing"] = {
+            "status": "passed",
+            "details": {"windows-x64": signing, "windows-arm64": arm_signing}}
         (self.root / "release-policy.json").write_text(json.dumps({
             "schema": 1, "apple_notarized_versions": [],
             "windows_authenticode_versions": ["0.1.0"],
