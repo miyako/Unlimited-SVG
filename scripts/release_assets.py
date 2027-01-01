@@ -82,7 +82,7 @@ def verify_cli_assets(root, config, revision, source, windows_manifest, arm_mani
             # binding: the standalone asset is what the component itself runs.
             with zipfile.ZipFile(root / "dist" / (config["repository"] + ".zip")) as packed:
                 shipped = packed.read(config["repository"]
-                                      + ".4dbase/Resources/bin/macOS/" + config["cli"])
+                                      + ".4dbase/Contents/Resources/bin/macOS/" + config["cli"])
             if payload != shipped:
                 raise ValueError("universal CLI asset differs from the component's bundled CLI")
         else:
@@ -100,7 +100,7 @@ def verify_cli_assets(root, config, revision, source, windows_manifest, arm_mani
 
 def verify_windows_executable(archive, config, manifest):
     """Bind the final archive's Windows executable to the accepted native build."""
-    expected = config["repository"] + ".4dbase/Resources/bin/Windows/" + config["cli"] + ".exe"
+    expected = config["repository"] + ".4dbase/Contents/Resources/bin/Windows/" + config["cli"] + ".exe"
     expected_hash = manifest.get("binary_sha256")
     if not isinstance(expected_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
         raise ValueError("Windows build evidence must identify the executable SHA256")
@@ -236,10 +236,10 @@ def verify_signing_proof(root, config, revision, compile_input, unsigned_hash, a
                    or entry.get("verified") is not True for entry in signed)):
         raise ValueError("signing proof requires verified CLI and native Libraries")
     paths = [entry["path"] for entry in signed]
-    cli = "Resources/bin/macOS/" + config["cli"]
+    cli = "Contents/Resources/bin/macOS/" + config["cli"]
     if (len(set(paths)) != len(paths)
-            or not {cli, "Libraries/lib4d-arm64.dylib"} <= set(paths)
-            or any(path != cli and (not path.startswith("Libraries/")
+            or not {cli, "Contents/Libraries/lib4d-arm64.dylib"} <= set(paths)
+            or any(path != cli and (not path.startswith("Contents/Libraries/")
                    or any(token in ("", ".", "..") for token in path.split("/"))
                    or "\\" in path or ":" in path) for path in paths)):
         raise ValueError("signing proof paths must identify the configured CLI and native Libraries")

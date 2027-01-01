@@ -1,5 +1,12 @@
 # Unlimited-SVG for 4D
 
+## Approved 4D component migration
+
+- The root `Info.plist` is authoritative at `21.0.0`; its `CFBundleShortVersionString` and `CFBundleVersion` must match `template.json` and `package.json`.
+- Release archives use `<name>.4dbase/Contents/`, including `Contents/Info.plist`, `Contents/Resources/`, `Contents/Libraries/`, and `Contents/<name>.4DZ`. Source component folders retain their original project layout.
+- **Build** is the only release dispatch. Its `mode` input defaults to `patch`; the integrated bump job reads the plist, commits and pushes synchronized source, and preflight/build/publication use the resulting SHA and prefix-free tag. `bump-version.yml` is retired. Earlier text describing a separate Bump workflow or an old package layout is superseded by this contract.
+
+
 [Unlimited-SVG](https://github.com/baidu/Unlimited-SVG) is Baidu's
 image-to-SVG model: give it a PNG/JPEG/WebP and it writes a complete,
 editable `<svg>` document (gradients, paths, text) — no tracing step, no
@@ -153,7 +160,7 @@ In the host's `Project/Sources/dependencies.json`:
 {
   "version": 2100,
   "dependencies": {
-    "Unlimited-SVG": {"github": "miyako/Unlimited-SVG", "tag": "0.1.0"}
+    "Unlimited-SVG": {"github": "miyako/Unlimited-SVG", "tag": "21.0.0"}
   }
 }
 ```

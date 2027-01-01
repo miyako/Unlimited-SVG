@@ -33,7 +33,7 @@ passed as a third constructor argument; see
 1. Download `Unlimited-SVG.zip` from the component's GitHub releases, unzip it
    and drop `Unlimited-SVG.4dbase` into this project's `Components/` folder (or
    install it through 4D's Dependency manager). The CLI binary ships inside
-   `Unlimited-SVG.4dbase/Resources/bin/` — nothing else to install.
+   `Unlimited-SVG.4dbase/Contents/Resources/bin/` — nothing else to install.
 2. Download the model files and place them next to this README (or anywhere;
    pass the paths in the request):
    - `Unlimited-SVG-Q8_0.gguf`
