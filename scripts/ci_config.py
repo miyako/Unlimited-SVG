@@ -205,7 +205,7 @@ def cli_release_assets(root=ROOT):
     }
     assets = []
     with zipfile.ZipFile(component) as packed:
-        mac_entry = config["repository"] + ".4dbase/Resources/bin/macOS/" + config["cli"]
+        mac_entry = config["repository"] + ".4dbase/Contents/Resources/bin/macOS/" + config["cli"]
         payload = packed.read(mac_entry)
     universal = root / "dist" / (config["cli"] + "-macos-universal.zip")
     if universal.is_symlink():

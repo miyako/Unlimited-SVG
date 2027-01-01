@@ -3,6 +3,7 @@ from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import os
+import plistlib
 from pathlib import Path
 import shutil
 import subprocess
@@ -34,9 +35,33 @@ class ReleaseSourceTests(unittest.TestCase):
         for name in ("component", "cli-starters", "tests/host", ".github/workflows",
                      "scripts", "tooling"):
             shutil.copytree(ROOT / name, self.root / name)
-        for name in ("template.json", "package.json", "README.md", "release-policy.json",
+        for name in ("template.json", "package.json", "Info.plist", "README.md", "release-policy.json",
                      "workflow-contract.json", "tests/test_cli.py", "tests/cli-contract.json"):
             shutil.copy2(ROOT / name, self.root / name)
+        # Keep disposable fixtures at the original 0.1.0 baseline even though
+        # the migrated repository source is at the approved 21.0.0 version.
+        if not json.loads((ROOT / "template.json").read_text()).get("cli_source"):
+            migrated_version = json.loads((ROOT / "template.json").read_text())["version"]
+            for path in self.root.rglob("*"):
+                if not path.is_file() or ".git" in path.parts:
+                    continue
+                try:
+                    content = path.read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    continue
+                updated = content.replace(migrated_version, "0.1.0")
+                if updated != content:
+                    path.write_text(updated, encoding="utf-8")
+        for name in ("template.json", "package.json"):
+            path = self.root / name
+            value = json.loads(path.read_text(encoding="utf-8"))
+            value["version"] = "0.1.0"
+            path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        info_path = self.root / "Info.plist"
+        info = plistlib.loads(info_path.read_bytes())
+        for key in ("CFBundleShortVersionString", "CFBundleVersion"):
+            info[key] = "0.1.0"
+        info_path.write_bytes(plistlib.dumps(info, sort_keys=False))
         self.environment = patch.dict(os.environ, {"GITHUB_REPOSITORY": self.repository})
         self.environment.start()
         self.addCleanup(self.environment.stop)

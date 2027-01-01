@@ -1,5 +1,12 @@
 # 4D CLI component: THINK / ASK → RUN playbook
 
+## Approved 4D component migration
+
+- The root `Info.plist` is authoritative at `21.0.0`; its `CFBundleShortVersionString` and `CFBundleVersion` must match `template.json` and `package.json`.
+- Release archives use `<name>.4dbase/Contents/`, including `Contents/Info.plist`, `Contents/Resources/`, `Contents/Libraries/`, and `Contents/<name>.4DZ`. Source component folders retain their original project layout.
+- **Build** is the only release dispatch. Its `mode` input defaults to `patch`; the integrated bump job reads the plist, commits and pushes synchronized source, and preflight/build/publication use the resulting SHA and prefix-free tag. `bump-version.yml` is retired. Earlier text describing a separate Bump workflow or an old package layout is superseded by this contract.
+
+
 This is the canonical implementation and acceptance guide. Read `README.md`,
 `template.json`, this file, class documentation, relevant scripts and host tests
 before editing. This is a **real 4D component**, not a native 4D plug-in: its
@@ -1063,7 +1070,7 @@ This template's [Build workflow](.github/workflows/build.yml) passes the
 seven names above only to its `apple_signing == 'true'` step (six required, the
 identity pin optional); its
 [CI workflow](.github/workflows/ci.yml),
-[Bump version workflow](.github/workflows/bump-version.yml) and unsigned releases
+[Bump version workflow](.github/workflows/build.yml) and unsigned releases
 do not consume them. Nevertheless all six names are required for complete
 repository workflow setup. An explicitly Windows-only standalone CLI is outside
 this Apple-release setup contract. Do not change policy or triggers merely to
