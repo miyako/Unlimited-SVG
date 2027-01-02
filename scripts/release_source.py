@@ -19,17 +19,34 @@ def git(root, *arguments):
 
 def dispatch_source(root, env=None):
     env = os.environ if env is None else env
-    ref, revision = env.get("GITHUB_REF", ""), env.get("GITHUB_SHA", "")
+    ref = env.get("GITHUB_REF", "")
+    dispatch = env.get("GITHUB_SHA", "")
+    # GITHUB_SHA is reserved by the runner: a step env override is ignored.
+    # Jobs that check out a commit derived from the dispatch (Build's bumped
+    # source) must therefore pass that revision in this dedicated variable.
+    revision = env.get("SOURCE_SHA") or dispatch
     if env.get("GITHUB_EVENT_NAME") != "workflow_dispatch" or not ref.startswith("refs/heads/"):
         raise ValueError("release actions require an explicitly selected branch dispatch")
     git(root, "check-ref-format", ref)
-    if not re.fullmatch(r"[0-9a-f]{40}", revision, flags=re.ASCII):
-        raise ValueError("dispatch requires a full normalized source SHA")
-    if git(root, "rev-parse", "HEAD") != revision:
-        raise ValueError("checkout must match the immutable dispatch SHA")
+    for label, value in (("dispatch", dispatch), ("source", revision)):
+        if not re.fullmatch(r"[0-9a-f]{40}", value, flags=re.ASCII):
+            raise ValueError(f"{label} requires a full normalized source SHA")
+    head = git(root, "rev-parse", "HEAD")
+    if head != revision:
+        raise ValueError(f"checkout {head} must match the immutable dispatch SHA {revision}")
+    if revision != dispatch and not is_ancestor(root, dispatch, revision):
+        raise ValueError(f"source SHA {revision} must descend from the immutable dispatch SHA {dispatch}")
     if git(root, "status", "--porcelain", "--untracked-files=all"):
         raise ValueError("release source checkout must be clean, including the index")
     return ref, revision
+
+
+def is_ancestor(root, older, newer):
+    result = subprocess.run(["git", "merge-base", "--is-ancestor", older, newer],
+                            cwd=root, capture_output=True, text=True, encoding="utf-8")
+    if result.returncode not in (0, 1):
+        raise ValueError("cannot compare source ancestry: " + result.stderr.strip())
+    return result.returncode == 0
 
 
 def fetch_branch(root, ref):

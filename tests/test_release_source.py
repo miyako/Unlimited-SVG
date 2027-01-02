@@ -266,6 +266,25 @@ class ReleaseSourceTests(unittest.TestCase):
         self.available.assert_called_once_with(self.root, self.repository, "2.3.4")
         self.assertEqual(before, self.state())
 
+    def test_preflight_accepts_bumped_source_sha_derived_from_dispatch_sha(self):
+        dispatch = self.env()
+        bump_release.apply(self.root, "2.3.4", self.repository)
+        sha = self.commit("Bump version to 2.3.4")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/main")
+        result = release_source.preflight(self.root, self.repository,
+                                          {**dispatch, "SOURCE_SHA": sha})
+        self.assertEqual(result, {"source_sha": sha, "release_tag": "2.3.4"})
+
+    def test_source_sha_must_match_checkout_and_descend_from_dispatch_sha(self):
+        dispatch = self.env()
+        with self.assertRaisesRegex(ValueError, "immutable dispatch SHA"):
+            release_source.dispatch_source(self.root, {**dispatch, "SOURCE_SHA": "0" * 40})
+        orphan = self.git("commit-tree", self.git("rev-parse", "HEAD^{tree}"), "-m", "unrelated")
+        self.git("checkout", "-q", orphan)
+        with self.assertRaisesRegex(ValueError, "must descend from the immutable dispatch SHA"):
+            release_source.dispatch_source(self.root, {**dispatch, "SOURCE_SHA": orphan})
+        self.git("checkout", "-q", "main")
+
     def test_preflight_keeps_dispatch_sha_when_main_advances(self):
         env = self.env()
         later = self.advance_remote()

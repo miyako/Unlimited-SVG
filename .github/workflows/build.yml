@@ -76,7 +76,7 @@ jobs:
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
-          GITHUB_SHA: ${{ needs.bump.outputs.source_sha }}
+          SOURCE_SHA: ${{ needs.bump.outputs.source_sha }}
         run: python scripts/release_source.py --repository "$GITHUB_REPOSITORY" preflight
       - name: Require initialized matching repository, version and explicit 4D opt-in
         env:
